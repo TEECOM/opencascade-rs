@@ -12,6 +12,8 @@ pub struct Mesh {
     pub uvs: Vec<DVec2>,
     pub normals: Vec<DVec3>,
     pub indices: Vec<usize>,
+    /// Faces that had no triangulation and were left out of the mesh.
+    pub untriangulated_faces: usize,
 }
 
 pub struct Mesher {
@@ -29,19 +31,34 @@ impl Mesher {
         }
     }
 
+    /// Collects the triangulated faces into a single mesh.
+    ///
+    /// Faces without a triangulation are skipped and counted in
+    /// [`Mesh::untriangulated_faces`]. Fails with [`Error::UntriangulatedFace`]
+    /// only when the shape has faces and none of them are triangulated.
     pub fn mesh(mut self) -> Result<Mesh, Error> {
         let mut vertices = vec![];
         let mut uvs = vec![];
         let mut normals = vec![];
         let mut indices = vec![];
+        let mut face_count = 0;
+        let mut untriangulated_faces = 0;
 
         let triangulated_shape = Shape::from_shape(self.inner.pin_mut().Shape());
 
         for face in triangulated_shape.faces() {
+            face_count += 1;
             let mut location = ffi::TopLoc_Location_ctor();
 
             let triangulation_handle =
                 ffi::BRep_Tool_Triangulation(&face.inner, location.pin_mut());
+
+            // Check before dereferencing: the C++ getter throws on a null
+            // handle, and that exception is not always catchable across FFI.
+            if triangulation_handle.IsNull() {
+                untriangulated_faces += 1;
+                continue;
+            }
 
             let triangulation = ffi::HandlePoly_Triangulation_Get(&triangulation_handle)
                 .map_err(|_| Error::UntriangulatedFace)?;
@@ -111,6 +128,10 @@ impl Mesher {
             }
         }
 
-        Ok(Mesh { vertices, uvs, normals, indices })
+        if face_count > 0 && untriangulated_faces == face_count {
+            return Err(Error::UntriangulatedFace);
+        }
+
+        Ok(Mesh { vertices, uvs, normals, indices, untriangulated_faces })
     }
 }
